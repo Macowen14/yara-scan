@@ -1,0 +1,17 @@
+[project]
+name = "sec"
+version = "0.1.0"
+description = "Anomaly file scanner for all files soon as they download"
+readme = "README.md"
+authors = [
+    { name = "Macowen14", email = "mwingamacowen@outlook.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+sec = "sec:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
