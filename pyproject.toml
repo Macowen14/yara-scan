@@ -6,12 +6,10 @@ readme = "README.md"
 authors = [
     { name = "Macowen14", email = "mwingamacowen@outlook.com" }
 ]
-requires-python = ">=3.14"
-dependencies = []
+requires-python = ">=3.10"
+dependencies = [
+    "watchdog>=6.0.0",
+]
 
-[project.scripts]
-sec = "sec:main"
-
-[build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false

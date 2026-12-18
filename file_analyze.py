@@ -48,6 +48,18 @@ MAX_EXTRACT_BYTES = 500 * 1024 * 1024
 MAX_EXTRACT_FILES = 2000
 MAX_ENTROPY_SAMPLE = 4 * 1024 * 1024   # bytes sampled for entropy
 TIMEOUT = 300
+FILE_TYPE_TIMEOUT = 20
+
+ARCHIVE_EXTENSIONS = {
+    ".zip", ".gz", ".7z", ".rar", ".tar", ".bz2", ".xz", ".zst",
+    ".tgz", ".tbz2", ".txz",
+}
+ARCHIVE_MIME_PREFIXES = (
+    "application/zip", "application/x-tar", "application/gzip",
+    "application/x-gzip", "application/x-7z", "application/vnd.rar",
+    "application/x-rar", "application/x-bzip", "application/x-xz",
+    "application/zstd",
+)
 
 # Severity → weight. Findings carry a severity; the engine sums weights.
 SEVERITY_WEIGHTS = {
@@ -276,14 +288,19 @@ def wait_until_stable(path: Path) -> bool:
 # ============================================================
 def scan_file_type(path: Path, res: ScanResult) -> None:
     """Identify MIME + magic; compare against EXT_MAP with graduated severity."""
-    r = run(["file", "-b", "--mime-type", str(path)])
+    r = run(["file", "-b", "--mime-type", str(path)], timeout=FILE_TYPE_TIMEOUT)
     mime = r.stdout.strip()
-    r2 = run(["file", "-b", str(path)])
-    desc = r2.stdout.strip()
-
     res.mime = mime
-    res.file_type = f"{mime} ({desc})"
+    res.file_type = mime or "unknown"
     res.extension = path.suffix.lower()
+
+    if r.returncode == 124:
+        res.add("file_type_timeout", "info", "File type identification timed out")
+        return
+    if r.returncode != 0:
+        res.add("file_type_error", "info",
+                f"File type identification failed: {r.stderr.strip()[:120]}")
+        return
 
     expected = EXT_MAP.get(res.extension)
 
@@ -302,6 +319,16 @@ def scan_file_type(path: Path, res: ScanResult) -> None:
     matched = any(mime.startswith(p) for p in expected)
     if matched:
         return
+
+    # Descriptions are only needed for mismatches; avoiding this second process
+    # for every matching archive member makes recursive scans much faster.
+    description = run(
+        ["file", "-b", str(path)],
+        timeout=FILE_TYPE_TIMEOUT,
+    )
+    desc = description.stdout.strip()
+    if desc:
+        res.file_type = f"{mime} ({desc})"
 
     # Graduated severity based on what was *expected* vs what was *found*
     ext_claims_exec = res.extension in EXECUTABLE_EXTENSIONS
@@ -407,6 +434,10 @@ def scan_clamav(path: Path, res: ScanResult) -> None:
 
 def scan_archive(path: Path, res: ScanResult, depth: int = 0) -> None:
     """List archive; enforce limits *before* extraction; recurse on extracted."""
+    if (path.suffix.lower() not in ARCHIVE_EXTENSIONS
+            and not any(res.mime.startswith(prefix) for prefix in ARCHIVE_MIME_PREFIXES)):
+        return
+
     if depth > MAX_ARCHIVE_DEPTH:
         res.add("archive_depth", "medium",
                 f"Archive recursion depth exceeded ({depth})")
@@ -492,11 +523,20 @@ def scan_archive(path: Path, res: ScanResult, depth: int = 0) -> None:
                             "Extracted size exceeded limits during extraction")
                     return
 
+        scanned_members = 0
         for root, _, files in os.walk(td):
             for fn in files:
                 sub = Path(root) / fn
                 try:
-                    sub_res = scan_one_file(sub, recurse=True, depth=depth + 1)
+                    sub_res = scan_one_file(
+                        sub,
+                        recurse=True,
+                        depth=depth + 1,
+                        scan_auxiliary=False,
+                    )
+                    scanned_members += 1
+                    if scanned_members % 50 == 0:
+                        log.info("Scanned %d members in %s", scanned_members, path.name)
                     # Fold inner findings, scaled down to avoid double-counting
                     for f in sub_res.findings:
                         if f.severity in ("info", "low"):
@@ -514,7 +554,12 @@ def scan_archive(path: Path, res: ScanResult, depth: int = 0) -> None:
 # ============================================================
 # Orchestration
 # ============================================================
-def scan_one_file(path: Path, recurse: bool = True, depth: int = 0) -> ScanResult:
+def scan_one_file(
+    path: Path,
+    recurse: bool = True,
+    depth: int = 0,
+    scan_auxiliary: bool = True,
+) -> ScanResult:
     st = path.stat()
     res = ScanResult(
         path=str(path),
@@ -525,8 +570,9 @@ def scan_one_file(path: Path, recurse: bool = True, depth: int = 0) -> ScanResul
 
     scan_file_type(path, res)
     scan_entropy(path, res)
-    scan_exiftool(path, res)
-    scan_clamav(path, res)
+    if scan_auxiliary:
+        scan_exiftool(path, res)
+        scan_clamav(path, res)
     if recurse:
         scan_archive(path, res, depth=depth)
 

@@ -31,11 +31,10 @@ Optional tools improve detection:
 - `7z`
 - `yara`
 
-Install the Python dependency in a virtual environment:
+Install the project and its Python dependency with uv:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install watchdog
+uv sync
 ```
 
 ## Usage
@@ -43,19 +42,19 @@ python3 -m venv .venv
 Watch the default Downloads directory:
 
 ```bash
-./.venv/bin/python file_analyze.py watch
+uv run file_analyze.py watch
 ```
 
 Scan one file:
 
 ```bash
-./.venv/bin/python file_analyze.py scan /path/to/file
+uv run file_analyze.py scan /path/to/file
 ```
 
 Restore a quarantined file:
 
 ```bash
-./.venv/bin/python file_analyze.py restore /path/to/quarantine/sample
+uv run file_analyze.py restore /path/to/quarantine/sample
 ```
 
 Restore to a specific directory:
@@ -92,6 +91,59 @@ A scan is written as a `.json` file for automation and a `.md` file for human
 readability.
 
 The log is written to `scanner.log` in the reports directory.
+
+For archive scans, ClamAV and metadata tools run on the original file. Extracted
+members receive lightweight file-type and entropy checks, and progress is
+logged every 50 members. This avoids starting expensive scanner processes for
+every file in a large archive.
+
+### Understanding a report
+
+The score is a sum of finding weights, not a probability or confidence
+percentage:
+
+| Finding severity | Points |
+| --- | ---: |
+| `info` | 0 |
+| `low` | 10 |
+| `medium` | 25 |
+| `high` | 50 |
+| `critical` | 100 |
+
+The verdict thresholds are:
+
+- `clean`: score below 25
+- `suspicious`: score from 25 through 99
+- `malicious`: score of 100 or more
+- `unverifiable`: the scanner could not inspect some content, such as an
+  encrypted archive or archive that exceeds safety limits
+
+Each listed finding contributes points. Repeated findings, including findings
+from nested archives, are added separately, so a report can have a high score
+because of many heuristic findings. In particular, archive members that are
+executables or script files are not by themselves proof of malware. A
+`malicious` verdict is the result of these rules and thresholds; it is not
+confirmation that a file is infected. Likewise, `clean` means no configured
+rule crossed the threshold, not a guarantee that a file is safe.
+
+Other report fields:
+
+- **SHA-256** identifies the exact file contents; it can be used to compare
+  copies of the file.
+- **MIME** and **file type** show what the file appears to be and help detect
+  extension mismatches.
+- **Entropy** measures byte randomness. High entropy can be normal for
+  compressed or encrypted data and is only a heuristic.
+- **Findings** list the rules that contributed to the score, with severity,
+  explanation, and optional detail.
+- **ClamAV** reports `infected: true` when a signature is found, `false` when
+  the scan completed without a detection, or `null` when it could not provide
+  a result. An error or `null` is not a clean scan.
+- **Archive** summarizes discovered entries and expanded size, and includes
+  some member paths. Archive member findings may be prefixed with `inner:`.
+- **Action** records what the program did. A manual `scan` writes a report but
+  does not quarantine the input; watch mode quarantines files classified as
+  suspicious or malicious.
 
 ## Quarantine
 
